@@ -1025,8 +1025,8 @@ constraint forall(p in 1..num_plates_lines, i in 1..num_total_wells_line)
                  (wells_line_lex_all_different_substitute[p,i] = 
                   (emptywells_controls_compounds_coordinates[p,i,1] - 1) * num_cols_line + emptywells_controls_compounds_coordinates[p,i,2]);
 
-constraint forall(q in 1..4, j in 1..len_emptywells_controls_compounds where emptywells_controls_compounds_categories[j] != "ew"
-                                                                             /\ num_plates_lines > 1
+constraint forall(q in 1..4, j in 1..len_emptywells_controls_compounds where num_plates_lines > 1
+                                                                             /\ emptywells_controls_compounds_categories[j] != "ew"
 																			 /\ sum(p in 1..num_plates_lines)
                                                                                    (quadrant_on_different_rows_columns[p,q,j]) in 2..quadrants_sizes[q])
            (all_different([wells_line_lex_all_different_substitute[p,i] | p in 1..num_plates_lines, i in 1..num_total_wells_line
