@@ -6,7 +6,7 @@
 % Description:  A microplate layout designer represented as an optimization problem
 %
 % Authors: Ramiz GINDULLIN (ramiz.gindullin@it.uu.se)
-% Version: 1.3.5
+% Version: 1.3.6
 % Last Revision: December 2026
 %
 % =======================================================================================
@@ -42,6 +42,11 @@ bool:  randomize_order_of_material_concentrations = true;
        %            replicate numbers for compounds are divisible by 4
        %            (see emptywells_controls_compounds_names_concentrations declaration)
        % if false - default order.
+bool:  no_same_material_on_same_location = true;
+       % A material cannot reuse an inner well coordinate across plates,
+       % even at a different concentration. Empty wells are ignored.
+       % If flag_consolidate_controls is true, all controls share one group;
+       % otherwise each control has its own group across its concentrations.
 int:   num_threshold_use_fake_edge_wells = 0;
        % if the criteria set for a compound contains from 2 to num_threshold_use_fake_edge_wells replicates, 
        % apply fake edge wells when calculating the distances for the criteria
@@ -163,7 +168,7 @@ constraint assert((2*num_corner_empty_wells <= max([num_rows_line, num_cols_line
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
 
-%-------------------PREPROCESSING - plate and quadrant distribution--------------------------
+%-------------------PLATES DISTRIBUTION PRECALC--------------------------
 
 % calculate the number of forced empty wells both per quadrant and per line
 int: num_forced_empty_wells_quadrant = num_corner_empty_wells * num_corner_empty_wells;
@@ -419,9 +424,8 @@ array[int] of int: emptywells_controls_compounds_indices = [i | i in 1..len_empt
 %constraint assert((floor(sum(compound_replicates)/numplates)-1)*min(compound_concentrations++[infinity]) + max_compound_concentrations + sum([floor(control_concentrations[i]*control_replicates[i]/numplates) | i in 1..num_controls]) <= inner_plate_size, "Invalid data: the design is unsatisfiable. It is not possible to divide the compounds and controls evenly across the plates. (E02)");  
 constraint forall(i in 1..num_plates_lines)
            (assert(sum(row(emptywells_controls_compounds_qtys,i)) = num_total_wells_line, "Model ERROR! Number of variables for wells in a line \(i) does not match!\n\(sum(row(emptywells_controls_compounds_qtys,i))) != \(num_total_wells_line)\n"));
-%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
-
+%-------------------CRITERIA SETS PRECALC--------------------------
 % Split the types of wells into criteria sets.
 % A criteria set means that we would like to maximize distance between wells belonging to this set. The sets are:
 % - empty wells only
@@ -575,8 +579,8 @@ array[1..4] of int: quadrants_sizes = [floor(num_rows_line / 2) *  ceil(num_cols
 % these two asserts should never fail, but they are kept here just in case
 constraint assert(sum(quadrants_sizes) = num_total_wells_line, "Model ERROR! The total number of assigned wells per quadrant does not match:\nsum(\(emptywells_controls_compounds_qtys)) != \(num_total_wells_line)\n");
 constraint assert(sum(quadrants_sizes) = sum(quadrants_distribution), "Model ERROR! The total number of assigned wells per quadrant does not match:\nsum(\(emptywells_controls_compounds_qtys)) != sum(\(quadrants_distribution))\n");
-%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
+%-------------------QUADRANTS ASSIGNMENT--------------------------
 % Splitting empty wells, controls, compounds by quadrants
 % quadrant_shift_line rotates quadrant assignments across plates to avoid systematic bias
 % Plate 1: Q-I first, Plate 2: Q-II first, Plate 3: Q-III first, Plate 4: Q-IV first, etc.
@@ -606,7 +610,7 @@ array2d(1..num_plates_lines, 1..num_total_wells_line,
    then 1
  elseif has_element(i, [quadrant_link_indices[p,j] | j in 1..quadrants_sizes[1]]) 
    then 1
- elseif has_element(i, [quadrant_link_indices[p,j] | j in quadrants_sizes[1]..sum(k in 1..2)(quadrants_sizes[k])]) 
+ elseif has_element(i, [quadrant_link_indices[p,j] | j in quadrants_sizes[1] + 1..sum(k in 1..2)(quadrants_sizes[k])]) 
    then 2
  elseif has_element(i, [quadrant_link_indices[p,j] | j in sum(k in 1..2)(quadrants_sizes[k])+1..sum(k in 1..3)(quadrants_sizes[k])]) 
    then 3
@@ -617,10 +621,8 @@ int: quadrant_1_cols = if use_quadrant_distribution then ceil(num_cols_line / 2)
                 % if only 1 row/column per line no forced empty wells
 constraint assert(not use_quadrant_distribution -> (num_corner_empty_wells = 0), "Invalid data: no forced empty corners when there is only 1 row and/or 1 column.");
 
-%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-%%% OPTIONAL CONSTRAINT FLAGS %%%
-%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
+%-------------------OPTIONAL CONSTRAINT FLAGS--------------------------
 % If concentrations_on_different_rows and/or concentrations_on_different_columns are true then:
 % - we exclude compounds concentrations during application of the symmetry-breaking lex_chain constraint within its criteria set
 % - we apply an all_different constraint on the relevant concentration later
@@ -866,8 +868,28 @@ array[1..len_min_dist_criteria] of int: distances_edges_controls_compounds_plate
                                         [p | p in 1..num_plates_lines, i in 1..num_criteria_sets where use_min_dist_criteria[p,i]];
 array[1..len_min_dist_criteria] of int: distances_edges_controls_compounds_sets_match =
                                         [i | p in 1..num_plates_lines, i in 1..num_criteria_sets where use_min_dist_criteria[p,i]];
-%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
+
+%-------------------MATERIAL-QUADRANT PRECALC--------------------------
+% Map each material-concentration entry to a stable material ID.
+% 0 is reserved for empty wells. Compound IDs cannot collide with control IDs.
+int: num_location_control_groups =
+    if flag_consolidate_controls then min(1, num_controls)
+    else num_controls
+    endif;
+
+array[1..len_emptywells_controls_compounds] of int: location_material_id =
+    [0] ++
+    [if flag_consolidate_controls then 1 else c endif
+     | c in 1..num_controls, d in 1..control_concentrations[c]] ++
+    [num_location_control_groups + c
+     | c in 1..compounds, d in 1..compound_concentrations[c]];
+
+% All wells belong to quadrant 1 on a one-row or one-column layout.
+array[1..4] of int: location_quadrant_capacity =
+    if use_quadrant_distribution then quadrants_sizes
+    else [num_total_wells_line, 0, 0, 0]
+    endif;
 
 
 
@@ -924,7 +946,7 @@ constraint set_quadrant_domain(4, 2, ceil(num_cols_line / 2) + 1..num_cols_line)
 constraint enforce_corner_exclusion(4, num_rows_line - num_corner_empty_wells + 1, false, num_cols_line - num_corner_empty_wells, true);
 
 
-% a symmetry breaking ctr - with the caveat that it isn't the best one I can think of. It has a drawback (somewhat grouping one type of concentrations together, in some cases, - it is fine for now, but later I must think on how to restructure it
+% a symmetry breaking ctr
 constraint forall(p in 1..num_plates_lines, i in 1..4, j in 1..num_criteria_sets where (j = 1 -> use_min_dist_criteria[p,j]) /\
                                                                                        quadrant_criteria_counts[p,i,j] >= 2) % Only for 2+ wells
   (% we first shuffle the list of replicates, to ensure that specific concentrations are not forced to be on certain ranges of rows
@@ -1025,23 +1047,58 @@ constraint forall(p in 1..num_plates_lines, i in 1..num_total_wells_line)
                  (wells_line_lex_all_different_substitute[p,i] = 
                   (emptywells_controls_compounds_coordinates[p,i,1] - 1) * num_cols_line + emptywells_controls_compounds_coordinates[p,i,2]);
 
-constraint forall(q in 1..4, j in 1..len_emptywells_controls_compounds where num_plates_lines > 1
-                                                                             /\ emptywells_controls_compounds_categories[j] != "ew"
-																			 /\ sum(p in 1..num_plates_lines)
-                                                                                   (quadrant_on_different_rows_columns[p,q,j]) in 2..quadrants_sizes[q])
-           (all_different([wells_line_lex_all_different_substitute[p,i] | p in 1..num_plates_lines, i in 1..num_total_wells_line
-                                                                          where quadrant_wells_assignment[p,i] = q
-																		     /\ emptywells_controls_compounds_indices_ordered[p,i] = j]));
-
 constraint forall(p in 1..num_plates_lines, q in 1..4)
            (all_different([wells_line_lex_all_different_substitute[p,i] | i in 1..num_total_wells_line where quadrant_wells_assignment[p,i] = q
                                                                            % exlude empty wells if not a part of the criteria
                                                                           /\ (emptywells_controls_compounds_indices_ordered[p,i] = 1 ->
                                                                               use_min_dist_criteria[p,emptywells_controls_compounds_criteria_ordered[p,i]])]));
 
-%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+constraint
+    forall(q in 1..4, m in 1..(num_location_control_groups + compounds)
+           where no_same_material_on_same_location /\ num_plates_lines > 1)
+    (
+        let {
+            array[int] of int: slots = [
+                (p - 1) * num_total_wells_line + i
+                | p in 1..num_plates_lines, i in 1..num_total_wells_line
+                where quadrant_wells_assignment[p,i] = q /\
+                      location_material_id[
+                          emptywells_controls_compounds_indices_ordered[p,i]
+                      ] = m
+            ];
+        } in
+        if length(slots) < 2 then
+            true
+        elseif (min(slots) - 1) div num_total_wells_line =
+               (max(slots) - 1) div num_total_wells_line then
+            true
+        else
+            assert(
+                length(slots) <= location_quadrant_capacity[q],
+                "Cannot avoid reusing a well coordinate across plates: " ++
+                (if m <= num_location_control_groups then
+                     if flag_consolidate_controls then "pooled controls"
+                     else "control " ++ control_names[m]
+                     endif
+                 else
+                     "compound " ++ compound_names[m - num_location_control_groups]
+                 endif) ++
+                " has " ++ show(length(slots)) ++
+                " wells assigned to quadrant " ++ show(q) ++
+                ", but only " ++ show(location_quadrant_capacity[q]) ++
+                " usable positions.",
+                all_different([
+                    wells_line_lex_all_different_substitute[
+                        1 + (s - 1) div num_total_wells_line,
+                        1 + (s - 1) mod num_total_wells_line
+                    ]
+                    | s in slots
+                ])
+            )
+        endif
+    );
 
-% CALCULATING THE OPTIMIZATION CRITERIA - distance matrix, minimum distances within sets
+%-------------------OPTIMIZATION CRITERIA--------------------------
 % Notes:
 % - distances between fake edges are not calculated
 % - distances between a fake edge and a well are calculated if the well is under the group with true use_min_dist_criteria and use_fake_edge_wells
@@ -1181,8 +1238,8 @@ output [if debugging then "emptywells_controls_compounds_concentrations_on_diffe
 output [if debugging then show2d(emptywells_controls_compounds_concentrations_on_different_columns_rgt_gcc) else "" endif];
 output [if debugging then "\n\n" else "" endif];
 
-output [if debugging then "emptywells_controls_compounds_concentrations_on_different_rows_all_plates_top_gcc =\n" else "" endif];
-output [if debugging then show(emptywells_controls_compounds_concentrations_on_different_rows_all_plates_top_gcc) else "" endif];
+output [if debugging then "emptywells_controls_compounds_concentrations_on_different_rows_all_plates_top =\n" else "" endif];
+output [if debugging then show(emptywells_controls_compounds_concentrations_on_different_rows_all_plates_top) else "" endif];
 output [if debugging then "\n\n" else "" endif];
 
 output [if debugging then "emptywells_controls_compounds_concentrations_on_different_rows_all_plates_top_gcc =\n" else "" endif];
