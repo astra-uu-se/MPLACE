@@ -6,8 +6,8 @@
 % Description:  A microplate layout designer represented as an optimization problem
 %
 % Authors: Ramiz GINDULLIN (ramiz.gindullin@it.uu.se)
-% Version: 1.3.4
-% Last Revision: February 2026
+% Version: 1.3.5
+% Last Revision: December 2026
 %
 % =======================================================================================
 % COORDINATE SYSTEM NOTATION - READ THIS FIRST!
@@ -36,7 +36,7 @@ bool:  flag_consolidate_controls = true;
        % if true  - all controls are placed in a single criteria set (unless they cover more than half of the plate line)
        % if false - each control is placed in an individual criteria set 
        % RATIONALE - when set to false, controls of various types can be grouped together,  e.g., positive and negative controls 
-       % can be neighbours, capturing the same plate effect which can be advantegous in some situations
+       % can be neighbours, capturing the same plate effect which can be advantageous in some situations
 bool:  randomize_order_of_material_concentrations = true;
        % if true  - the order of concentrations within compounds is randomized. Helps with an edge case when the
        %            replicate numbers for compounds are divisible by 4
@@ -194,7 +194,7 @@ int: len_emptywells_controls_compounds = 1 + sum(control_concentrations) + sum(c
 
 % Pre-compute random permutations for each control's concentrations
 % This ensures names and quantities use the SAME permutation.
-% See the declation of emptywells_controls_compounds_categories for explanation
+% See the declaration of emptywells_controls_compounds_categories for explanation
 array[1..num_controls] of array[int] of int: control_permutations_shuffled = [random_permutation(control_concentrations[i]) | i in 1..num_controls];
 array[1..num_controls] of array[int] of int: control_permutations_ordered =  [[j | j in 1..control_concentrations[i]] | i in 1..num_controls];
 array[1..num_controls, 1..max(control_concentrations)] of int: control_concentration_permutations =
@@ -224,8 +224,8 @@ array[1..compounds, 1..max(compound_concentrations)] of int: compound_concentrat
 
 
 % IMPORTANT: We assume that controls and compounds are placed sequentially. i.e. we can't have ["ctrs", "comp", "ctrs"] or ["comp 1", "comp 2", "comp 1"] etc
-%   A reasonable assumption, as these arrays are generated authomatically
-%   BUT! If this assumption is broken then some of the later logic will be broken. Namely WRT array "emptywells_controls_compounds_criteria_ordered"
+%   A reasonable assumption, as these arrays are generated automatically
+%   BUT! If this assumption is broken, then some of the later logic will be broken. Namely WRT array "emptywells_controls_compounds_criteria_ordered"
 array[1..len_emptywells_controls_compounds] of string: emptywells_controls_compounds_categories =
          ["ew"] ++ ["ctrs" | i in 1..sum(control_concentrations)] ++ ["comp" | i in 1..sum(compound_concentrations)];
 array[1..2,1..len_emptywells_controls_compounds] of string: emptywells_controls_compounds_names_concentrations =
@@ -236,7 +236,7 @@ array[1..2,1..len_emptywells_controls_compounds] of string: emptywells_controls_
                  [""] ++
                  [control_concentration_names[i,  control_concentration_permutations[i,j]]  | i in 1..num_controls, j in 1..control_concentrations[i]] ++
                  [compound_concentration_names[i, compound_concentration_permutations[i,j]] | i in 1..compounds,    j in 1..compound_concentrations[i]]
-                 % random_permutation(*_concentrations[i]) is because we shuffle the list of concentrationsto randomize their assignments within quadrants.
+                 % random_permutation(*_concentrations[i]) is because we shuffle the list of concentrations to randomize their assignments within quadrants.
                  % It is useful in the situations when the number of replicates for each material-concentration is divisible by 4:
                  % in that situation, all concentrations of the same dose would be in the same quadrant, which is not desirable.
                  % It is a very specific edge case, but it needs to be accounted for.
@@ -245,7 +245,7 @@ array[1..2,1..len_emptywells_controls_compounds] of string: emptywells_controls_
                  % where the number of replicates between concentrations differs.
                  );
 
-% collect all quantitites before assigning them between plates / lines
+% collect all quantities before assigning them between plates / lines
 array[1..len_emptywells_controls_compounds] of int: emptywells_controls_compounds_qtys_total =
                  [num_empty_wells] ++
                  
@@ -1018,11 +1018,19 @@ constraint apply_gcc_constraint_allplates(emptywells_controls_compounds_concentr
 constraint apply_gcc_constraint_allplates(emptywells_controls_compounds_concentrations_on_different_columns_all_plates_rgt_gcc,
                                           2, {3,4}, ceil(num_cols_line / 2) + 1..num_cols_line, num_rows_line * num_plates_lines);
 
-
-% making sure that we don't place two or more materials in a same well with a lex_alldifferent constraint substitution placed upon replicate coordinates
+% making sure that:
+% 1. if there are multiple plates then we try to avoid placing same compound/material on the same well across plates
+% 2. we don't place two or more materials on a same well with a lex_alldifferent constraint substitution placed upon replicate coordinates
 constraint forall(p in 1..num_plates_lines, i in 1..num_total_wells_line)
                  (wells_line_lex_all_different_substitute[p,i] = 
                   (emptywells_controls_compounds_coordinates[p,i,1] - 1) * num_cols_line + emptywells_controls_compounds_coordinates[p,i,2]);
+
+constraint forall(q in 1..4, j in 1..len_emptywells_controls_compounds where emptywells_controls_compounds_categories[j] != "ew"
+                                                                             /\ sum(p in 1..num_plates_lines)
+                                                                                   (quadrant_on_different_rows_columns[p,q,j]) in 2..quadrants_sizes[q])
+           (all_different([wells_line_lex_all_different_substitute[p,i] | p in 1..num_plates_lines, i in 1..num_total_wells_line
+                                                                          where quadrant_wells_assignment[p,i] = q
+																		     /\ emptywells_controls_compounds_indices_ordered[p,i] = j]));
 
 constraint forall(p in 1..num_plates_lines, q in 1..4)
            (all_different([wells_line_lex_all_different_substitute[p,i] | i in 1..num_total_wells_line where quadrant_wells_assignment[p,i] = q
